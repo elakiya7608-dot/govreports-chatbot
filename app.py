@@ -8,7 +8,7 @@ from chatbot import (
     generate_chat_title
 )
 
-from vector_db.store_vectors import save_chat
+from vector_db.store_vectors import save_chat, update_chat   # ← added update_chat
 
 from vector_db.search_vectors import (
     get_chat_sessions,
@@ -27,7 +27,7 @@ st.set_page_config(
 )
 
 # ==========================================
-# CUSTOM CSS — Dark purple theme
+# CUSTOM CSS — Light Blue theme
 # ==========================================
 st.markdown("""
 <style>
@@ -187,13 +187,8 @@ st.markdown("""
 
 # ==========================================
 # FEEDBACK BUTTONS HELPER
-# Uses st.components.v1.html so scripts execute
-# reliably inside Streamlit's iframe sandbox.
-# The response text is embedded as a JS string so
-# copy() never needs to traverse the DOM.
 # ==========================================
 def render_feedback_buttons(msg_index: int, response_text: str) -> None:
-    # Escape backticks / backslashes so the text is safe inside a JS template literal
     safe_text = response_text.replace("\\", "\\\\").replace("`", "\\`")
 
     html = f"""
@@ -272,9 +267,7 @@ def render_feedback_buttons(msg_index: int, response_text: str) -> None:
 </div>
 
 <script>
-  // The full response text is embedded here — no DOM traversal needed
   var RESPONSE_TEXT = `{safe_text}`;
-
   var upActive   = false;
   var downActive = false;
 
@@ -305,7 +298,6 @@ def render_feedback_buttons(msg_index: int, response_text: str) -> None:
         btn.style.color = '';
       }}, 1500);
     }}).catch(function() {{
-      // Fallback for browsers that block clipboard without user gesture context
       var ta = document.createElement('textarea');
       ta.value = RESPONSE_TEXT;
       ta.style.position = 'fixed';
@@ -327,12 +319,11 @@ def render_feedback_buttons(msg_index: int, response_text: str) -> None:
 </body>
 </html>
 """
-    # height=34 keeps the iframe flush with no scroll bar
     components.html(html, height=34, scrolling=False)
 
 
 # ==========================================
-# SESSION STATE (USER + SESSION ID)
+# SESSION STATE
 # ==========================================
 if "user_id" not in st.session_state:
     st.session_state.user_id = "test_user"
@@ -346,28 +337,31 @@ if "messages" not in st.session_state:
 if "selected_session" not in st.session_state:
     st.session_state.selected_session = None
 
+# ── NEW: track whether we're continuing an existing chat ──────────────────────
+# True  → messages belong to a session already in the DB (loaded from sidebar)
+# False → fresh chat, first save creates the session row
+if "is_existing_chat" not in st.session_state:
+    st.session_state.is_existing_chat = False
+# ─────────────────────────────────────────────────────────────────────────────
+
+
 # ==========================================
 # SIDEBAR
 # ==========================================
 with st.sidebar:
     st.image("assets/govreports_logo.svg", width=180)
-
     st.markdown("---")
 
-    # ==========================================
     # NEW CHAT
-    # ==========================================
     if st.button("📝 New Chat"):
-        st.session_state.messages = []
-        st.session_state.session_id = str(uuid.uuid4())
+        st.session_state.messages        = []
+        st.session_state.session_id      = str(uuid.uuid4())
         st.session_state.selected_session = None
+        st.session_state.is_existing_chat = False   # ← reset flag
         st.rerun()
 
     st.markdown("---")
 
-    # ==========================================
-    # ABOUT
-    # ==========================================
     st.markdown("""
     ### 🤖 GovReports AI
 
@@ -384,35 +378,22 @@ with st.sidebar:
 
     st.markdown("---")
 
-    # ==========================================
-    # CHAT SEARCH
-    # ==========================================
     search_term = st.text_input(
         label="Search Chats",
         placeholder="🔍 Search chats...",
         label_visibility="collapsed"
     )
 
-    # ==========================================
-    # CHAT HISTORY
-    # ==========================================
     st.markdown("### 🕒 Recent Chats")
 
-    sessions = get_chat_sessions(
-        st.session_state.user_id,
-        search_term
-    )
+    sessions = get_chat_sessions(st.session_state.user_id, search_term)
 
     for idx, (session_id, title, created_at) in enumerate(sessions):
 
         if not title:
             title = "Untitled Chat"
 
-        display_title = (
-            title[:40] + "..."
-            if len(title) > 40
-            else title
-        )
+        display_title = title[:40] + "..." if len(title) > 40 else title
 
         col1, col2 = st.columns([5, 1])
 
@@ -422,10 +403,13 @@ with st.sidebar:
                 key=f"chat_{session_id}_{idx}",
                 use_container_width=True
             ):
+                # ── FIX: update session_id to the one being loaded ───────────
+                st.session_state.session_id       = session_id
                 st.session_state.selected_session = session_id
+                st.session_state.is_existing_chat = True    # ← mark as existing
+                # ─────────────────────────────────────────────────────────────
 
                 chat_messages = load_chat(session_id)
-
                 st.session_state.messages = []
 
                 for role, text in chat_messages:
@@ -447,30 +431,30 @@ with st.sidebar:
 
                 if st.session_state.selected_session == session_id:
                     st.session_state.selected_session = None
-                    st.session_state.messages = []
-                    st.session_state.session_id = str(uuid.uuid4())
+                    st.session_state.messages         = []
+                    st.session_state.session_id       = str(uuid.uuid4())
+                    st.session_state.is_existing_chat = False   # ← reset flag
 
                 st.rerun()
 
     st.markdown("---")
-
     st.markdown(
         "<p style='font-size:0.72rem;'>Powered by GovReports</p>",
         unsafe_allow_html=True
     )
 
+
 # ==========================================
 # MAIN HEADER
 # ==========================================
 st.markdown("# 🤖 GovReports AI Assistant")
-
 st.markdown(
     "<p style='color:#000000;'>Ask questions related to ATO reporting, GST, BAS, STP, Payroll.</p>",
     unsafe_allow_html=True
 )
 
 # ==========================================
-# CHAT HISTORY (SESSION MEMORY)
+# RENDER EXISTING CHAT HISTORY
 # ==========================================
 for i, message in enumerate(st.session_state.messages):
     with st.chat_message(message["role"]):
@@ -481,9 +465,7 @@ for i, message in enumerate(st.session_state.messages):
 # ==========================================
 # USER INPUT
 # ==========================================
-user_input = st.chat_input(
-    "Ask an ATO or Govreports question..."
-)
+user_input = st.chat_input("Ask an ATO or Govreports question...")
 
 TYPING_DOTS_HTML = """
 <div class="typing-indicator">
@@ -493,54 +475,53 @@ TYPING_DOTS_HTML = """
 
 if user_input:
 
-    is_new_chat = len(st.session_state.messages) == 0
+    # ── FIX: only treat as new chat if it's truly the first message ever ──────
+    is_new_chat = (
+        len(st.session_state.messages) == 0
+        and not st.session_state.is_existing_chat
+    )
+    # ─────────────────────────────────────────────────────────────────────────
 
-    # 1. Show user message
+    # 1. Show user message immediately
     st.chat_message("user").markdown(user_input)
+    st.session_state.messages.append({"role": "user", "content": user_input})
 
-    st.session_state.messages.append({
-        "role": "user",
-        "content": user_input
-    })
-
-    # 2. Get response (show three-dot typing indicator while waiting)
+    # 2. Get AI response with typing indicator
     with st.chat_message("assistant"):
         placeholder = st.empty()
         placeholder.markdown(TYPING_DOTS_HTML, unsafe_allow_html=True)
 
-        response = get_response(
-            user_input,
-            st.session_state.messages
-        )
+        response = get_response(user_input, st.session_state.messages)
 
-        chat_title = None
+        # 3. Save / update DB ──────────────────────────────────────────────────
+        if st.session_state.is_existing_chat:
+            # Continuing a loaded session → append to same session, no title change
+            update_chat(
+                st.session_state.user_id,
+                st.session_state.session_id,
+                user_input,
+                response
+            )
+        else:
+            # Brand-new session → generate title on first message only
+            chat_title = generate_chat_title(user_input) if is_new_chat else None
+            save_chat(
+                st.session_state.user_id,
+                st.session_state.session_id,
+                user_input,
+                response,
+                chat_title
+            )
+        # ─────────────────────────────────────────────────────────────────────
 
-        if is_new_chat:
-            chat_title = generate_chat_title(user_input)
-
-        # 3. Save to DB
-        save_chat(
-            st.session_state.user_id,
-            st.session_state.session_id,
-            user_input,
-            response,
-            chat_title
-        )
-
-        # 4. Stream response into the same placeholder
+        # 4. Stream response word by word
         full_response = ""
-
         for word in response.split():
             full_response += word + " "
             placeholder.markdown(full_response + "▌")
             time.sleep(0.02)
 
         placeholder.markdown(response)
-
-        # 5. Render feedback buttons — response text baked in so copy works
         render_feedback_buttons(len(st.session_state.messages), response)
 
-    st.session_state.messages.append({
-        "role": "assistant",
-        "content": response
-    })
+    st.session_state.messages.append({"role": "assistant", "content": response})
